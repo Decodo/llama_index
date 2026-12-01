@@ -1,8 +1,10 @@
 # llama-index-tools-decodo
 
-A [LlamaIndex](https://github.com/run-llama/llama_index) tool spec that wraps the [Decodo](https://decodo.com) web scraping API, exposing four tools for LlamaIndex agents: `scrape_url`, `search_web`, `search_amazon`, and `search_reddit`.
+A [LlamaIndex](https://www.llamaindex.ai/) tool spec that wraps the [Decodo Web Data API](https://decodo.com), so an agent can scrape any URL and search the web.
 
-Decodo handles JavaScript rendering, anti-bot measures, CAPTCHA, and proxy rotation so your agent can reliably extract content from any page.
+Decodo handles JavaScript rendering, anti-bot measures, CAPTCHAs and proxy rotation, so your agent gets the page rather than a block screen.
+
+Full guide: [help.decodo.com/docs/llamaindex](https://help.decodo.com/docs/llamaindex) · Source: [github.com/Decodo/llama_index](https://github.com/Decodo/llama_index)
 
 ## Installation
 
@@ -10,126 +12,100 @@ Decodo handles JavaScript rendering, anti-bot measures, CAPTCHA, and proxy rotat
 pip install llama-index-tools-decodo
 ```
 
+Python 3.10+.
+
 ## Authentication
 
-Copy your Web Data API key from your Web Data API subscription on the [Decodo dashboard](https://dashboard.decodo.com/web-data/playground).
-Older plans only have a basic authentication token, which also works (see below).
-
-Set it as an environment variable:
+Copy your API key from the [Web Data API playground](https://dashboard.decodo.com/web-data/playground) and put it in `DECODO_API_TOKEN`:
 
 ```bash
-export DECODO_API_TOKEN="your-api-key"
+export DECODO_API_TOKEN="your_api_key"
 ```
 
-Or pass it directly to the constructor.
+Then pass `auth_mode="token"`:
 
-### Auth modes
+```python
+spec = DecodoToolSpec(auth_mode="token")
+```
 
-| `auth_mode` | Encoding | Endpoint |
+> **Warning:** `auth_mode` defaults to `"basic"`, not `"token"`. Leave it out and your API key is sent as a basic authentication token, so every request fails with `Username invalid.`
+
+| `auth_mode` | Header | Endpoint |
 |---|---|---|
-| `"basic"` (default) | `base64("token:")` | `POST https://scraper-api.decodo.com/v2/scrape` |
-| `"token"` | plain token | `POST https://data.decodo.com/v1/scrape` |
+| `"basic"` (default) | `Authorization: Basic <token>` | `POST https://scraper-api.decodo.com/v2/scrape` |
+| `"token"` | `Authorization: Bearer <token>` | `POST https://data.decodo.com/v1/scrape` |
 
-`"basic"` sends `Authorization: Basic <token>`; `"token"` sends `Authorization: Bearer <token>`.
-Use `"token"` with your API key and `"basic"` only with a basic authentication token from an older
-plan. A credential used in the wrong mode is rejected with a 401.
-
-All tools request markdown output.
+Older plans only have a basic authentication token (base64 of `username:password`). Put that in `DECODO_API_TOKEN` and leave `auth_mode` out. A credential used in the wrong mode is rejected with a 401.
 
 ## Quick start
 
-```python
-from llama_index.tools.decodo import DecodoToolSpec
-
-# Uses DECODO_API_TOKEN from environment
-spec = DecodoToolSpec(auth_mode="token")
-tools = spec.to_tool_list()
+```bash
+pip install llama-index-tools-decodo llama-index-llms-openai
+export OPENAI_API_KEY="your_openai_key"
 ```
-
-Use with a ReAct agent:
 
 ```python
 import asyncio
 
-from llama_index.core.agent.workflow import ReActAgent
+from llama_index.core.agent.workflow import FunctionAgent
 from llama_index.llms.openai import OpenAI
 from llama_index.tools.decodo import DecodoToolSpec
 
-spec = DecodoToolSpec(auth_mode="token")
-tools = spec.to_tool_list()
-agent = ReActAgent(tools=tools, llm=OpenAI(model="gpt-4o"))
+tools = DecodoToolSpec(auth_mode="token").to_tool_list()
+
+agent = FunctionAgent(tools=tools, llm=OpenAI(model="gpt-5-mini"))
 
 
 async def main() -> None:
-    response = await agent.run("Summarise the homepage of https://news.ycombinator.com")
+    response = await agent.run(
+        "Search Google for the 2025 NBA Finals, scrape the Wikipedia page about it "
+        "and tell me who won."
+    )
     print(response)
 
 
 asyncio.run(main())
 ```
 
-## Tool reference
+Any LLM that LlamaIndex supports works here, not just OpenAI.
 
-### `scrape_url(url)`
+## Tools
 
-Scrape any web page and return its content as markdown.
+`to_tool_list()` gives the agent these tools:
+
+| Tool | Purpose | Returns |
+|---|---|---|
+| `scrape_url(url)` | Scrape any URL | The page as Markdown |
+| `search_web(query, num_results=10)` | Google Search | A list of results, each with `url`, `content` and `status_code` |
+| `search_amazon(query, num_results=10)` | Amazon Search | A list of results, each with `url`, `content` and `status_code` |
+
+The search tools return the results page as Markdown in `content`.
 
 ```python
-spec = DecodoToolSpec(api_token="your-api-key", auth_mode="token")
+spec = DecodoToolSpec(auth_mode="token")
+
 content = spec.scrape_url("https://news.ycombinator.com")
-print(content)
-```
-
-### `search_web(query, num_results=10)`
-
-Search Google and return a list of results, each with `url`, `content`, and `status_code`.
-
-```python
 results = spec.search_web("latest AI research papers", num_results=5)
-for r in results:
-    print(r["url"], r["content"][:200])
 ```
 
-### `search_amazon(query, num_results=10)`
-
-Search Amazon product listings.
-
-```python
-results = spec.search_amazon("noise cancelling headphones", num_results=5)
-for r in results:
-    print(r["url"], r["content"][:200])
-```
-
-### `search_reddit(query, num_results=10)`
-
-Search Reddit via Google with a `site:reddit.com` filter.
-
-```python
-results = spec.search_reddit("best Python async libraries", num_results=5)
-for r in results:
-    print(r["url"], r["content"][:200])
-```
+> **Note:** `num_results` does not cap the results returned. A Google search always returns the full first page.
 
 ## Errors
 
-All tools raise `RuntimeError` on an HTTP error from the API. `search_web`, `search_amazon` and
-`search_reddit` also raise it when Decodo returns no results or only failed ones (for example
-status `613`, "We were not able to scrape the target"), so an agent can retry instead of reading
-an empty list as "no results".
+Every tool raises `RuntimeError` on an HTTP error from the API. The search tools also raise it when Decodo returns no results or only failed ones (status `613`, "We were not able to scrape the target"), so the agent sees a retryable failure instead of reading an empty list as "no results".
 
-## Auth mode examples
+## Configuration
+
+| Argument | Default | Description |
+|---|---|---|
+| `api_token` | `DECODO_API_TOKEN` | API key, or a basic authentication token on older plans |
+| `auth_mode` | `"basic"` | Set to `"token"` for an API key |
+| `timeout` | `180.0` | HTTP timeout in seconds |
 
 ```python
-# API key
-spec = DecodoToolSpec(api_token="your-api-key", auth_mode="token")
-
-# Basic auth token (older plans, default)
-spec = DecodoToolSpec(api_token="your-basic-auth-token", auth_mode="basic")
-
-# Custom timeout (seconds)
-spec = DecodoToolSpec(api_token="your-api-key", auth_mode="token", timeout=300.0)
+spec = DecodoToolSpec(api_token="your_api_key", auth_mode="token", timeout=300.0)
 ```
 
 ## License
 
-MIT
+[MIT](https://github.com/Decodo/llama_index/blob/main/LICENSE) © Decodo
