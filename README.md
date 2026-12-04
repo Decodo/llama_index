@@ -1,21 +1,25 @@
-# decodo-llamaindex
+# Decodo for LlamaIndex
 
-[LlamaIndex](https://www.llamaindex.ai/) integration for the [Decodo Web Scraping API](https://decodo.com).
-Load live web pages and search-engine results into your RAG pipelines, or give LlamaIndex agents real-time browsing capabilities — through two Python packages.
+[LlamaIndex](https://www.llamaindex.ai/) integration for the [Decodo Web Data API](https://decodo.com). Load live web pages and search results into your RAG pipelines, or give LlamaIndex agents real-time browsing.
 
----
+Full guide: [**help.decodo.com/docs/llamaindex**](https://help.decodo.com/docs/llamaindex)
 
-## Features
+## What's in the box
 
-| Component | Description |
-|---|---|
-| `DecodoWebReader` | Scrape one or more URLs → `list[Document]` |
-| `DecodoSearchReader` | Run Google / Amazon / Reddit search → `list[Document]` |
-| `DecodoToolSpec` | LlamaIndex tool spec for agent use (scrape + search) |
+Two Python packages:
 
-Decodo handles JavaScript rendering, anti-bot bypassing, CAPTCHA solving, and proxy rotation automatically.
+| Package | Component | What it does |
+|---|---|---|
+| `llama-index-readers-decodo` | `DecodoWebReader` | Scrapes URLs into `Document` objects |
+| `llama-index-readers-decodo` | `DecodoSearchReader` | Runs a Google or Amazon search and returns it as a `Document` |
+| `llama-index-tools-decodo` | `DecodoToolSpec` | Scrape and search tools for LlamaIndex agents |
 
----
+Decodo handles JavaScript rendering, anti-bot measures, CAPTCHAs and proxy rotation, so your pipeline gets the page rather than a block screen.
+
+## Requirements
+
+- Python 3.10+
+- A Decodo [Web Data API plan](https://dashboard.decodo.com/web-data/pricing)
 
 ## Installation
 
@@ -23,122 +27,105 @@ Decodo handles JavaScript rendering, anti-bot bypassing, CAPTCHA solving, and pr
 pip install llama-index-readers-decodo llama-index-tools-decodo
 ```
 
-To use the examples you will also need an LLM provider package, e.g.:
+The examples below also use OpenAI through LlamaIndex:
 
 ```bash
 pip install llama-index-llms-openai llama-index-embeddings-openai
 ```
 
----
-
 ## Authentication
 
-Copy your Web Data API key from your Web Data API subscription on the [Decodo dashboard](https://dashboard.decodo.com/web-data/playground) and export it:
+Copy your API key from the [Web Data API playground](https://dashboard.decodo.com/web-data/playground) and put it in `DECODO_API_TOKEN`:
 
 ```bash
 export DECODO_API_TOKEN="your_api_key"
 ```
 
-All classes read `DECODO_API_TOKEN` from the environment by default. You can also pass it explicitly. Pass `auth_mode="token"` so the key is sent as a Bearer token:
+Then pass `auth_mode="token"` to every class you create:
 
 ```python
 reader = DecodoWebReader(auth_mode="token")
-reader = DecodoWebReader(api_token="your_api_key", auth_mode="token")
 ```
 
-Older plans only have a basic authentication token. That is the default `auth_mode="basic"`, so omit `auth_mode`:
+> [!WARNING]
+> `auth_mode` defaults to `"basic"`, not `"token"`. Leave it out and your API key is sent as a basic authentication token, so every request fails with `Username invalid.`
+
+Older plans only have a basic authentication token (base64 of `username:password`). Put that in `DECODO_API_TOKEN` and leave `auth_mode` out, since `"basic"` is the default. You can also pass the credential directly with `api_token=` instead of using the environment variable.
+
+## Scrape pages into a RAG index
+
+`DecodoWebReader` scrapes each URL and returns it as a `Document` whose text is Markdown.
 
 ```python
-reader = DecodoWebReader(api_token="your_basic_auth_token")
-```
-
----
-
-## Usage
-
-### DecodoWebReader — scrape URLs into Documents
-
-```python
-import os
+from llama_index.core import VectorStoreIndex
 from llama_index.readers.decodo import DecodoWebReader
 
-reader = DecodoWebReader(auth_mode="token")  # reads DECODO_API_TOKEN from env
+reader = DecodoWebReader(auth_mode="token")  # reads DECODO_API_TOKEN from the environment
+documents = reader.load_data(
+    [
+        "https://quotes.toscrape.com",
+        "https://quotes.toscrape.com/page/2/",
+    ]
+)
 
-docs = reader.load_data([
-    "https://news.ycombinator.com",
-    "https://en.wikipedia.org/wiki/Large_language_model",
-])
+# Drop pages that failed to scrape before indexing them
+documents = [doc for doc in documents if "error" not in doc.metadata]
 
-for doc in docs:
-    print(doc.metadata["url"], "—", len(doc.text), "chars")
+index = VectorStoreIndex.from_documents(documents)
+query_engine = index.as_query_engine()
+
+print(query_engine.query("Which quotes are about books or reading?"))
 ```
 
-### DecodoSearchReader — fetch search results into Documents
+Each `Document` carries `url`, `source` and `status_code` in its metadata. URLs are scraped one at a time, in order.
+
+> [!WARNING]
+> A URL that fails to scrape does not raise by default. It still returns a `Document`, with the error message as its **text** (`[Decodo scrape error] ...`) and an `error` key in its metadata. Filter those out, as above, or the error text gets embedded alongside your pages. Pass `continue_on_error=False` to raise on the first failure instead.
+
+See [`examples/rag_pipeline.ipynb`](examples/rag_pipeline.ipynb) for a full walkthrough.
+
+## Load search results
+
+`DecodoSearchReader` runs a search and returns the results page as Markdown.
 
 ```python
 from llama_index.readers.decodo import DecodoSearchReader
 
 reader = DecodoSearchReader(auth_mode="token")
-
-# Google Search
-google_docs = reader.load_data("open source LLMs 2025", engine="google")
-
-# Amazon product search
-amazon_docs = reader.load_data("mechanical keyboard", engine="amazon")
-
-# Reddit
-reddit_docs = reader.load_data("r/MachineLearning", engine="reddit")
+documents = reader.load_data("wireless keyboard", engine="amazon")
 ```
 
-### RAG Pipeline
+| Argument | Default | Description |
+|---|---|---|
+| `query` | required | Search query |
+| `engine` | `"google"` | `"google"` calls the `google_search` target, `"amazon"` calls `amazon_search` |
+| `num_results` | `10` | Sent to the API as `limit` |
 
-```python
-import os
-from llama_index.core import VectorStoreIndex
-from llama_index.core.settings import Settings
-from llama_index.llms.openai import OpenAI
-from llama_index.embeddings.openai import OpenAIEmbedding
-from llama_index.readers.decodo import DecodoWebReader
+Each search returns **one** `Document` holding the whole results page, not one `Document` per result. Its metadata has `query`, `engine`, `target`, `url`, `source` and `status_code`. A failed search raises `RuntimeError`.
 
-Settings.llm = OpenAI(model="gpt-4o")
-Settings.embed_model = OpenAIEmbedding(model="text-embedding-3-small")
+> [!NOTE]
+> `num_results` does not cap the results returned. A Google search always returns the full first page.
 
-# 1. Load documents
-reader = DecodoWebReader(auth_mode="token")
-docs = reader.load_data([
-    "https://en.wikipedia.org/wiki/Retrieval-augmented_generation",
-    "https://en.wikipedia.org/wiki/Transformer_(deep_learning_architecture)",
-])
+## Agent tools
 
-# 2. Build index
-index = VectorStoreIndex.from_documents(docs)
-
-# 3. Query
-engine = index.as_query_engine()
-response = engine.query("How does RAG work and why is it useful?")
-print(response)
-```
-
-See [`examples/rag_pipeline.ipynb`](examples/rag_pipeline.ipynb) for a complete walkthrough.
-
-### LlamaIndex Agent with DecodoToolSpec
+`DecodoToolSpec` gives a LlamaIndex agent tools to scrape and search the web.
 
 ```python
 import asyncio
-from llama_index.core.agent.workflow import ReActAgent
+
+from llama_index.core.agent.workflow import FunctionAgent
 from llama_index.llms.openai import OpenAI
 from llama_index.tools.decodo import DecodoToolSpec
 
-spec = DecodoToolSpec(auth_mode="token")
-tools = spec.to_tool_list()
+tools = DecodoToolSpec(auth_mode="token").to_tool_list()
 
-agent = ReActAgent(tools=tools, llm=OpenAI(model="gpt-4o"))
+agent = FunctionAgent(tools=tools, llm=OpenAI(model="gpt-5-mini"))
 
 
 async def main() -> None:
     response = await agent.run(
-        "Search Google for 'Python async best practices 2025' "
-        "and summarise the top recommendations."
+        "Search Google for the 2025 NBA Finals, scrape the Wikipedia page about it "
+        "and tell me who won."
     )
     print(response)
 
@@ -146,53 +133,29 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+| Tool | Purpose | Returns |
+|---|---|---|
+| `scrape_url(url)` | Scrape any URL | The page as Markdown |
+| `search_web(query, num_results=10)` | Google Search | A list of results, each with `url`, `content` and `status_code` |
+| `search_amazon(query, num_results=10)` | Amazon Search | A list of results, each with `url`, `content` and `status_code` |
+
+The search tools return the results page as Markdown in `content`, and raise `RuntimeError` when the search fails so the agent can retry instead of reading an empty list as "no results".
+
 See [`examples/agent_example.py`](examples/agent_example.py) for a runnable script.
 
----
+## Configuration
 
-## API Reference
-
-The integration ships as two packages. Each takes `api_token`, `auth_mode` and `timeout`.
+`DecodoWebReader`, `DecodoSearchReader` and `DecodoToolSpec` all take the same arguments:
 
 | Argument | Default | Description |
 |---|---|---|
-| `api_token` | `DECODO_API_TOKEN` env var | Web Data API key, or a basic auth token on older plans |
-| `auth_mode` | `"basic"` | `"basic"` sends `Authorization: Basic` to `https://scraper-api.decodo.com/v2/scrape`; `"token"` sends `Authorization: Bearer` to `https://data.decodo.com/v1/scrape`. Use `"token"` with a Web Data API key. |
+| `api_token` | `DECODO_API_TOKEN` | API key, or a basic authentication token on older plans |
+| `auth_mode` | `"basic"` | `"basic"` sends `Authorization: Basic` to `https://scraper-api.decodo.com/v2/scrape`. `"token"` sends `Authorization: Bearer` to `https://data.decodo.com/v1/scrape`. Use `"token"` with an API key |
 | `timeout` | `180.0` | HTTP timeout in seconds |
 
-### `DecodoWebReader` (`llama-index-readers-decodo`)
+For the full list of API parameters, see the [Web Data API docs](https://help.decodo.com/docs/web-scraping-api-parameters-overview).
 
-| Method | Returns | Description |
-|---|---|---|
-| `load_data(urls, continue_on_error=True)` | `list[Document]` | Scrape each URL; failed URLs become error Documents unless `continue_on_error=False` |
-
-**Document metadata:** `url`, `status_code`, `source`
-
-### `DecodoSearchReader` (`llama-index-readers-decodo`)
-
-| Method | Returns | Description |
-|---|---|---|
-| `load_data(query, engine="google", num_results=10)` | `list[Document]` | Run a search; raises `RuntimeError` if Decodo returns no results or only failed ones |
-
-Supported `engine` values: `"google"`, `"amazon"`, `"reddit"` (Google with a `site:reddit.com` filter).
-
-**Document metadata:** `query`, `engine`, `target`, `url`, `status_code`, `source`
-
-### `DecodoToolSpec` (`llama-index-tools-decodo`)
-
-| Function | Signature | Description |
-|---|---|---|
-| `scrape_url` | `(url: str) -> str` | Fetch a web page as markdown |
-| `search_web` | `(query: str, num_results: int = 10) -> list[dict]` | Google search |
-| `search_amazon` | `(query: str, num_results: int = 10) -> list[dict]` | Amazon product search |
-| `search_reddit` | `(query: str, num_results: int = 10) -> list[dict]` | Google search with a `site:reddit.com` filter |
-
-Search functions return dicts with `url`, `content` and `status_code`, and raise `RuntimeError`
-if Decodo returns no results or only failed ones. Convert to LlamaIndex tools with `spec.to_tool_list()`.
-
----
-
-## Project Layout
+## Project layout
 
 ```
 ├── llama-index-readers-decodo/   # DecodoWebReader, DecodoSearchReader
@@ -202,8 +165,10 @@ if Decodo returns no results or only failed ones. Convert to LlamaIndex tools wi
     └── agent_example.py
 ```
 
----
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Releases are automated from PR titles.
 
 ## License
 
-MIT © Decodo
+[MIT](LICENSE) © Decodo

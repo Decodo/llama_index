@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "llama-index-readers-decodo"
 version = "0.0.0"
-description = "Decodo web scraping API reader for LlamaIndex — load web pages and search results as Documents."
+description = "Decodo Web Data API readers for LlamaIndex: load web pages and search results as Documents."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
@@ -40,7 +40,9 @@ dev = [
 
 [project.urls]
 Homepage = "https://decodo.com"
-Repository = "https://github.com/run-llama/llama_index"
+Documentation = "https://help.decodo.com/docs/llamaindex"
+Repository = "https://github.com/Decodo/llama_index"
+"Bug Tracker" = "https://github.com/Decodo/llama_index/issues"
 
 [tool.llamahub]
 class_name = "DecodoWebReader"
